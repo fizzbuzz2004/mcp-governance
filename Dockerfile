@@ -2,7 +2,7 @@
 # Multi-stage build producing a small, unprivileged runtime image.
 
 # ---------- dependency cache layer ----------
-FROM rust:1-slim-bookworm AS chef
+FROM rust:1.90-slim-bookworm AS chef
 WORKDIR /src
 RUN apt-get update \
     && apt-get install -y --no-install-recommends pkg-config ca-certificates \
