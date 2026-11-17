@@ -1,0 +1,40 @@
+services:
+  mcp-governance:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mcp-governance:1.0.0
+    container_name: mcp-governance
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Secrets are supplied from the host environment or an .env file.
+      MCP_ACME_API_KEY: ${MCP_ACME_API_KEY:?set MCP_ACME_API_KEY}
+      MCP_GLOBEX_API_KEY: ${MCP_GLOBEX_API_KEY:?set MCP_GLOBEX_API_KEY}
+      RUST_LOG: ${RUST_LOG:-info,mcp_governance=info}
+      MCP_CONFIG: /app/config/mcp.toml
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    user: "10001:10001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

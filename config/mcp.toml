@@ -1,0 +1,27 @@
+# Enterprise MCP server configuration.
+# Secrets are never stored here: api_key_env names an environment variable.
+
+[server]
+bind = "0.0.0.0:8080"
+max_body_bytes = 1048576
+session_ttl_secs = 3600
+rate_limit_per_window = 600
+rate_limit_window_secs = 60
+
+[audit]
+sink = "stdout"
+
+[[tenants]]
+id = "acme"
+display_name = "Acme Corporation"
+api_key_env = "MCP_ACME_API_KEY"
+roles = ["analyst", "operator"]
+permissions = { tools = ["echo", "tenant_info", "resource_search", "summarize_text"], resources = ["docs/*", "tenant/*"], prompts = ["incident_triage", "code_review"] }
+
+[[tenants]]
+id = "globex"
+display_name = "Globex (restricted)"
+api_key_env = "MCP_GLOBEX_API_KEY"
+roles = ["reader"]
+# Deny-by-default: only the tools/resources/prompts listed here are reachable.
+permissions = { tools = ["echo", "!tenant_info"], resources = ["docs/onboarding"], prompts = [] }

@@ -1,0 +1,19 @@
+# Ignore build artifacts
+/target
+**/*.rs.bk
+
+# Local secrets and environment overrides — never commit these
+.env
+.env.*
+!.env.example
+
+# Audit logs written by the server
+*.log
+audit.log
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+.freecode-source-ready
