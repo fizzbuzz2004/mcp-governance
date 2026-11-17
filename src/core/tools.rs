@@ -112,8 +112,16 @@ impl ToolRegistry {
         self.tools.get(name)
     }
 
-    /// Execute a tool after the caller has passed RBAC.
-    pub fn call(&self, ctx: &TenantContext, name: &str, args: &Map<String, Value>) -> Result<Value, RpcError> {
+    /// Execute a tool after the caller has passed RBAC and approval checks.
+    ///
+    /// Async because real tools perform downstream I/O; the sandbox applies
+    /// timeouts around this future. Synchronous tools simply return immediately.
+    pub async fn call(
+        &self,
+        ctx: &TenantContext,
+        name: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, RpcError> {
         match name {
             "echo" => self.echo(ctx, args),
             "tenant_info" => self.tenant_info(ctx, args),
@@ -255,7 +263,7 @@ mod tests {
         let tenant = ResolvedTenant {
             id: id.into(),
             display_name: id.into(),
-            api_key: "k".repeat(24),
+            api_key: Some("k".repeat(24)),
             roles: vec![],
             permissions: PermissionConfig {
                 tools: tools.iter().map(|s| s.to_string()).collect(),
@@ -269,8 +277,8 @@ mod tests {
         json.as_object().cloned().unwrap_or_default()
     }
 
-    #[test]
-    fn catalogue_lists_all_known_tools() {
+    #[tokio::test]
+    async fn catalogue_lists_all_known_tools() {
         let reg = ToolRegistry::new();
         let mut names: Vec<_> = reg.specs().map(|s| s.name).collect();
         names.sort_unstable();
@@ -281,62 +289,66 @@ mod tests {
         assert!(reg.spec("nope").is_none());
     }
 
-    #[test]
-    fn echo_roundtrip_and_isolation_across_tenants() {
+    #[tokio::test]
+    async fn echo_roundtrip_and_isolation_across_tenants() {
         let reg = ToolRegistry::new();
         let a = ctx("acme", &["echo"]);
         let b = ctx("globex", &["echo"]);
         let out = reg
             .call(&a, "echo", &args(json!({"text": "hello"})))
+            .await
             .unwrap();
         assert_eq!(out["structuredContent"]["echo"], "hello");
         assert_eq!(out["structuredContent"]["history_length"], 1);
         // Same tool, different tenant: history is separate.
         let other = reg
             .call(&b, "echo", &args(json!({"text": "hi"})))
+            .await
             .unwrap();
         assert_eq!(other["structuredContent"]["history_length"], 1);
         // Repeating as tenant A accumulates only A's history.
         let again = reg
             .call(&a, "echo", &args(json!({"text": "two"})))
+            .await
             .unwrap();
         assert_eq!(again["structuredContent"]["history_length"], 2);
     }
 
-    #[test]
-    fn echo_validates_input() {
+    #[tokio::test]
+    async fn echo_validates_input() {
         let reg = ToolRegistry::new();
         let c = ctx("acme", &["echo"]);
         for bad in [json!({}), json!({"text": 5}), json!({"text": ""})] {
-            let err = reg.call(&c, "echo", &args(bad)).unwrap_err();
+            let err = reg.call(&c, "echo", &args(bad)).await.unwrap_err();
             assert_eq!(err.code, crate::error::ErrorCode::InvalidParams);
         }
         let long = json!({ "text": "x".repeat(5000) });
-        assert!(reg.call(&c, "echo", &args(long)).is_err());
+        assert!(reg.call(&c, "echo", &args(long)).await.is_err());
     }
 
-    #[test]
-    fn tenant_info_reflects_identity() {
+    #[tokio::test]
+    async fn tenant_info_reflects_identity() {
         let reg = ToolRegistry::new();
         let c = ctx("acme", &["tenant_info"]);
-        let out = reg.call(&c, "tenant_info", &Map::new()).unwrap();
+        let out = reg.call(&c, "tenant_info", &Map::new()).await.unwrap();
         assert_eq!(out["structuredContent"]["tenant_id"], "acme");
         assert_eq!(out["structuredContent"]["session_id"], "s");
     }
 
-    #[test]
-    fn search_respects_resource_permissions() {
+    #[tokio::test]
+    async fn search_respects_resource_permissions() {
         let reg = ToolRegistry::new();
         let denied = ctx("acme", &["resource_search"]);
         let out = reg
             .call(&denied, "resource_search", &args(json!({"query": "runbook"})))
+            .await
             .unwrap();
         assert_eq!(out["structuredContent"]["results"].as_array().unwrap().len(), 0);
 
         let mut allowed_tenant = ResolvedTenant {
             id: "acme".into(),
             display_name: "acme".into(),
-            api_key: "k".repeat(24),
+            api_key: Some("k".repeat(24)),
             roles: vec![],
             permissions: PermissionConfig {
                 tools: vec!["resource_search".into()],
@@ -348,14 +360,15 @@ mod tests {
         let allowed = TenantContext::new(&allowed_tenant, "s".into());
         let out = reg
             .call(&allowed, "resource_search", &args(json!({"query": "runbook"})))
+            .await
             .unwrap();
         assert!(!out["structuredContent"]["results"].as_array().unwrap().is_empty());
     }
 
-    #[test]
-    fn unknown_tool_is_not_found() {
+    #[tokio::test]
+    async fn unknown_tool_is_not_found() {
         let reg = ToolRegistry::new();
-        let err = reg.call(&ctx("a", &["*"]), "ghost", &Map::new()).unwrap_err();
+        let err = reg.call(&ctx("a", &["*"]), "ghost", &Map::new()).await.unwrap_err();
         assert_eq!(err.code, crate::error::ErrorCode::NotFound);
     }
 
@@ -367,21 +380,25 @@ mod tests {
         assert_eq!(summarize("", 3), "");
     }
 
-    #[test]
-    fn summarize_tool_validates_bounds() {
+    #[tokio::test]
+    async fn summarize_tool_validates_bounds() {
         let reg = ToolRegistry::new();
         let c = ctx("a", &["summarize_text"]);
         assert!(reg
             .call(&c, "summarize_text", &args(json!({"text": "Hi there. Bye."})))
+            .await
             .is_ok());
         assert!(reg
             .call(&c, "summarize_text", &args(json!({"text": "x", "max_sentences": 0})))
+            .await
             .is_err());
         assert!(reg
             .call(&c, "summarize_text", &args(json!({"text": "x", "max_sentences": 99})))
+            .await
             .is_err());
         assert!(reg
             .call(&c, "summarize_text", &args(json!({"text": "x", "max_sentences": "two"})))
+            .await
             .is_err());
     }
 }

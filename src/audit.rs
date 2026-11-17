@@ -157,6 +157,10 @@ impl Sink for MemorySink {
 pub struct AuditLogger {
     tx: Option<mpsc::UnboundedSender<AuditEvent>>,
     direct: Option<Arc<dyn Sink>>,
+    /// Optional external shipper, shared across clones so attaching it after
+    /// construction reaches every dispatcher handle. Failures never affect the
+    /// request path.
+    siem: Arc<std::sync::RwLock<Option<crate::siem::SiemSink>>>,
 }
 
 impl AuditLogger {
@@ -184,6 +188,7 @@ impl AuditLogger {
         Self {
             tx: None,
             direct: Some(sink),
+            siem: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -202,21 +207,43 @@ impl AuditLogger {
             Self {
                 tx: Some(tx),
                 direct: None,
+                siem: Arc::new(std::sync::RwLock::new(None)),
             },
             handle,
         )
     }
 
+    /// Attach an external SIEM shipper. Each event is serialized once, written
+    /// to the local sink, then offered to the bounded SIEM queue.
+    pub fn with_siem(&self, siem: crate::siem::SiemSink) -> Self {
+        if let Ok(mut guard) = self.siem.write() {
+            *guard = Some(siem);
+        }
+        self.clone()
+    }
+
     pub fn emit(&self, event: AuditEvent) {
+        let line = match serde_json::to_string(&event) {
+            Ok(line) => line,
+            Err(err) => {
+                warn!(error = %err, "failed to serialize audit event");
+                return;
+            }
+        };
+
         if let Some(tx) = &self.tx {
             if tx.send(event).is_err() {
                 warn!("audit channel closed; event dropped");
             }
         } else if let Some(sink) = &self.direct {
-            match serde_json::to_string(&event) {
-                Ok(line) => sink.write(&line),
-                Err(err) => warn!(error = %err, "failed to serialize audit event"),
-            }
+            sink.write(&line);
+        }
+
+        let siem = self.siem.read().ok().and_then(|g| g.clone());
+        if let Some(siem) = siem {
+            // Return value is intentionally ignored: drops are counted inside
+            // the shipper and surfaced through metrics.
+            let _ = siem.enqueue(line);
         }
     }
 }

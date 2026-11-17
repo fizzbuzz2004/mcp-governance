@@ -196,6 +196,7 @@ mod tests {
             tools: vec!["echo".into(), "!summarize_text".into()],
             resources: vec!["docs/*".into()],
             prompts: vec![],
+            approval_required: vec![],
         };
         let m = PermissionMatrix::from_config(&cfg);
         assert!(m.permits(ResourceKind::Tool, "echo"));

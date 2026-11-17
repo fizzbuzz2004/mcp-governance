@@ -8,22 +8,26 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Structured logs for operators; audit records are separate JSON lines.
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,mcp_governance=info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .init();
 
     let config = Config::from_env().context("loading configuration")?;
+
+    // Tracing must be installed before the first span is created.
+    let tracing_guard = mcp_governance::telemetry::TracingGuard::init(&config.tracing, filter)
+        .context("initializing tracing")?;
+
     tracing::info!(
         tenants = config.tenants.len(),
         bind = %config.server.bind,
         audit_sink = %config.audit.sink,
+        siem_enabled = config.siem.enabled,
+        jwt_issuers = config.jwt.issuers.len(),
+        tracing_enabled = config.tracing.enabled,
         "configuration loaded"
     );
 
-    mcp_governance::serve(config).await
+    let result = mcp_governance::serve(config).await;
+    tracing_guard.shutdown();
+    result
 }

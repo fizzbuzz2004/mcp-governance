@@ -29,6 +29,10 @@ pub struct Metrics {
     pub tool_calls: IntCounterVec,
     pub audit_events: IntCounter,
     pub auth_failures: IntCounter,
+    pub approvals: IntCounterVec,
+    pub breaker_trips: IntCounterVec,
+    pub siem_shipped: IntCounter,
+    pub siem_dropped: IntCounter,
 }
 
 impl Metrics {
@@ -75,6 +79,34 @@ impl Metrics {
         registry.register(Box::new(audit_events.clone()))?;
         registry.register(Box::new(auth_failures.clone()))?;
 
+        let approvals = IntCounterVec::new(
+            Opts::new("mcp_approvals_total", "HITL approval outcomes"),
+            &["outcome"],
+        )?;
+        let breaker_trips = IntCounterVec::new(
+            Opts::new("mcp_breaker_events_total", "Circuit breaker rejections by code"),
+            &["code"],
+        )?;
+        let siem_shipped = IntCounter::new(
+            "mcp_siem_events_shipped_total",
+            "Audit events delivered to the SIEM endpoint",
+        )?;
+        let siem_dropped = IntCounter::new(
+            "mcp_siem_events_dropped_total",
+            "Audit events dropped before delivery to the SIEM endpoint",
+        )?;
+        registry.register(Box::new(approvals.clone()))?;
+        registry.register(Box::new(breaker_trips.clone()))?;
+        registry.register(Box::new(siem_shipped.clone()))?;
+        registry.register(Box::new(siem_dropped.clone()))?;
+
+        for outcome in ["requested", "granted", "denied", "rejected_capacity"] {
+            approvals.with_label_values(&[outcome]).inc_by(0);
+        }
+        for code in ["timeout", "unavailable", "other"] {
+            breaker_trips.with_label_values(&[code]).inc_by(0);
+        }
+
         // Pre-register the finite label sets so every family is always present
         // in the exposition, even before the first event.
         for code in [
@@ -107,6 +139,10 @@ impl Metrics {
             tool_calls,
             audit_events,
             auth_failures,
+            approvals,
+            breaker_trips,
+            siem_shipped,
+            siem_dropped,
         })
     }
 
@@ -132,6 +168,37 @@ impl Metrics {
         self.tool_calls
             .with_label_values(&[&bounded_tool(tool), status])
             .inc();
+    }
+
+    /// Record a HITL approval outcome.
+    pub fn record_approval(&self, outcome: &str) {
+        let bounded = match outcome {
+            "requested" | "granted" | "denied" | "rejected_capacity" => outcome,
+            _ => "other",
+        };
+        self.approvals.with_label_values(&[bounded]).inc();
+    }
+
+    /// Record a circuit breaker / capacity rejection.
+    pub fn record_breaker(&self, code: crate::error::ErrorCode) {
+        let label = match code {
+            crate::error::ErrorCode::Timeout => "timeout",
+            crate::error::ErrorCode::Unavailable => "unavailable",
+            _ => "other",
+        };
+        self.breaker_trips.with_label_values(&[label]).inc();
+    }
+
+    /// Sync SIEM counters from the shipper's atomic stats.
+    pub fn sync_siem(&self, snap: crate::siem::SiemSnapshot) {
+        let shipped = self.siem_shipped.get();
+        if snap.shipped_events > shipped {
+            self.siem_shipped.inc_by(snap.shipped_events - shipped);
+        }
+        let dropped = self.siem_dropped.get();
+        if snap.dropped_events > dropped {
+            self.siem_dropped.inc_by(snap.dropped_events - dropped);
+        }
     }
 
     /// Render the Prometheus text exposition format.
@@ -197,6 +264,10 @@ mod tests {
             "mcp_active_connections 2",
             "mcp_active_sessions 5",
             "mcp_auth_failures_total",
+            "mcp_approvals_total",
+            "mcp_breaker_events_total",
+            "mcp_siem_events_shipped_total",
+            "mcp_siem_events_dropped_total",
         ] {
             assert!(out.contains(needle), "missing {needle} in:\n{out}");
         }

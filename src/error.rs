@@ -21,6 +21,10 @@ pub enum ErrorCode {
     NotFound,
     RateLimited,
     TenantIsolation,
+    ApprovalRequired,
+    Unavailable,
+    Timeout,
+    OutputTooLarge,
 }
 
 impl ErrorCode {
@@ -37,6 +41,11 @@ impl ErrorCode {
             ErrorCode::NotFound => -32004,
             ErrorCode::RateLimited => -32029,
             ErrorCode::TenantIsolation => -32030,
+            // -32031 is the structured approval challenge.
+            ErrorCode::ApprovalRequired => -32031,
+            ErrorCode::Unavailable => -32032,
+            ErrorCode::Timeout => -32033,
+            ErrorCode::OutputTooLarge => -32034,
         }
     }
 }
@@ -94,6 +103,12 @@ impl RpcError {
     pub fn isolation(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::TenantIsolation, message)
     }
+    pub fn approval_required(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::ApprovalRequired, message)
+    }
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Unavailable, message)
+    }
 }
 
 impl From<anyhow::Error> for RpcError {
@@ -144,6 +159,10 @@ mod tests {
             ErrorCode::NotFound,
             ErrorCode::RateLimited,
             ErrorCode::TenantIsolation,
+            ErrorCode::ApprovalRequired,
+            ErrorCode::Unavailable,
+            ErrorCode::Timeout,
+            ErrorCode::OutputTooLarge,
         ] {
             let n = code.code();
             assert!((-32099..=-32000).contains(&n), "{n} outside reserved range");

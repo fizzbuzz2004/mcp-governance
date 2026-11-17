@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ResolvedTenant;
 use crate::error::RpcError;
+use crate::security::approval::ApprovalPolicy;
 use crate::security::rbac::{PermissionMatrix, ResourceKind};
 
 /// Authenticated caller identity for the lifetime of one request.
@@ -23,17 +24,42 @@ pub struct TenantContext {
     pub roles: Vec<String>,
     pub session_id: String,
     pub permissions: Arc<PermissionMatrix>,
+    /// Tool patterns that require human approval before execution.
+    pub approval_policy: ApprovalPolicy,
 }
 
 impl TenantContext {
     pub fn new(tenant: &ResolvedTenant, session_id: String) -> Self {
+        Self::new_with_roles(tenant, session_id, Vec::new())
+    }
+
+    /// Build a context merging configured roles with roles asserted by the
+    /// identity provider. IdP roles are additive, never removing configured
+    /// ones; authorization itself is still driven by the permission matrix.
+    pub fn new_with_roles(
+        tenant: &ResolvedTenant,
+        session_id: String,
+        idp_roles: Vec<String>,
+    ) -> Self {
+        let mut roles = tenant.roles.clone();
+        for role in idp_roles {
+            if !roles.contains(&role) {
+                roles.push(role);
+            }
+        }
         Self {
             tenant_id: tenant.id.clone(),
             display_name: tenant.display_name.clone(),
-            roles: tenant.roles.clone(),
+            roles,
             session_id,
             permissions: Arc::new(PermissionMatrix::from_config(&tenant.permissions)),
+            approval_policy: ApprovalPolicy::new(&tenant.permissions.approval_required),
         }
+    }
+
+    /// Whether the caller holds a role, as asserted by config or the IdP.
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles.iter().any(|r| r == role)
     }
 
     /// Authorization check that produces a uniform error for the client.
@@ -188,6 +214,11 @@ impl SessionStore {
         })
     }
 
+    /// Public sweep used by the maintenance task.
+    pub fn sweep_expired(&self) {
+        self.evict_expired();
+    }
+
     pub fn active_count(&self) -> usize {
         self.evict_expired();
         self.sessions.len()
@@ -209,7 +240,7 @@ mod tests {
         ResolvedTenant {
             id: "acme".into(),
             display_name: "Acme".into(),
-            api_key: "acme-secret-key-0001".into(),
+            api_key: Some("acme-secret-key-0001".into()),
             roles: vec!["analyst".into()],
             permissions: PermissionConfig {
                 tools: vec!["echo".into()],

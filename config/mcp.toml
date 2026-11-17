@@ -1,5 +1,5 @@
 # Enterprise MCP server configuration.
-# Secrets are never stored here: api_key_env names an environment variable.
+# Secrets are never stored here: *_env keys name environment variables.
 
 [server]
 bind = "0.0.0.0:8080"
@@ -7,9 +7,66 @@ max_body_bytes = 1048576
 session_ttl_secs = 3600
 rate_limit_per_window = 600
 rate_limit_window_secs = 60
+# Sandbox: a hanging or verbose tool cannot exhaust the server.
+tool_timeout_ms = 5000
+max_tool_output_bytes = 262144
+max_inflight_tools = 256
+# Grace period for draining in-flight work on SIGTERM.
+drain_timeout_secs = 20
+# Reload credentials on SIGHUP without dropping sessions.
+hot_reload = true
 
 [audit]
 sink = "stdout"
+
+# Distributed tracing (OTLP/gRPC). Disabled by default so the server runs
+# without a collector. Span attributes never contain tool payloads.
+[tracing]
+enabled = false
+endpoint = "http://127.0.0.1:4317"
+service_name = "mcp-governance"
+sample_ratio = 1.0
+
+# Ship audit records to an HTTP/SIEM endpoint in batches. The queue is bounded;
+# overflow is dropped and counted rather than blocking tool calls.
+[siem]
+enabled = false
+endpoint = "http://127.0.0.1:9099/ingest"
+# authorization_env = "SIEM_TOKEN"
+batch_size = 64
+flush_interval_ms = 1000
+max_queue = 4096
+request_timeout_ms = 5000
+max_retries = 5
+
+# Tools matching a tenant's approval_required patterns need a human approval.
+[approval]
+ttl_secs = 900
+# webhook_url = "https://approvals.example.com/hooks/mcp"
+# webhook_token_env = "MCP_APPROVAL_WEBHOOK_TOKEN"
+webhook_timeout_ms = 3000
+
+# Per-dependency circuit breaker.
+[circuit_breaker]
+failure_threshold = 3
+cooldown_ms = 10000
+half_open_attempts = 1
+
+# Asymmetric JWT / OIDC. Add one [[jwt.issuers]] block per identity provider.
+# Only asymmetric algorithms are accepted (RS*/ES*); HS256 and "none" are
+# rejected so a token can never be forged from a public key.
+[jwt]
+tenant_claim = "tenant"
+roles_claim = "roles"
+clock_skew_secs = 30
+jwks_cache_secs = 300
+jwks_min_refresh_secs = 30
+
+# [[jwt.issuers]]
+# issuer = "https://keycloak.example.com/realms/acme"
+# audience = "mcp-governance"
+# jwks_uri = "https://keycloak.example.com/realms/acme/protocol/openid-connect/certs"
+# algorithms = ["RS256", "ES256"]
 
 [[tenants]]
 id = "acme"
@@ -24,4 +81,5 @@ display_name = "Globex (restricted)"
 api_key_env = "MCP_GLOBEX_API_KEY"
 roles = ["reader"]
 # Deny-by-default: only the tools/resources/prompts listed here are reachable.
-permissions = { tools = ["echo", "!tenant_info"], resources = ["docs/onboarding"], prompts = [] }
+# approval_required adds a human gate on top of an allow.
+permissions = { tools = ["echo", "!tenant_info"], resources = ["docs/onboarding"], prompts = [], approval_required = ["delete_*"] }

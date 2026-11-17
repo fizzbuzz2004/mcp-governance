@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mcp-governance:1.0.0
+    image: mcp-governance:2.0.0
     container_name: mcp-governance
     restart: unless-stopped
     ports:
@@ -14,6 +14,10 @@ services:
       MCP_GLOBEX_API_KEY: ${MCP_GLOBEX_API_KEY:?set MCP_GLOBEX_API_KEY}
       RUST_LOG: ${RUST_LOG:-info,mcp_governance=info}
       MCP_CONFIG: /app/config/mcp.toml
+      # Optional integrations; unset values simply disable the feature.
+      SIEM_TOKEN: ${SIEM_TOKEN:-}
+      MCP_APPROVAL_WEBHOOK_TOKEN: ${MCP_APPROVAL_WEBHOOK_TOKEN:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -28,6 +32,10 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+    # SIGTERM gets a full drain window: in-flight tool calls finish and
+    # queued audit batches flush before the container exits.
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
     deploy:
       resources:
         limits:

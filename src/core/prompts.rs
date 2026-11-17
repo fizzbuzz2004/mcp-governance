@@ -104,7 +104,7 @@ mod tests {
         let t = ResolvedTenant {
             id: "acme".into(),
             display_name: "Acme".into(),
-            api_key: "k".repeat(24),
+            api_key: Some("k".repeat(24)),
             roles: vec![],
             permissions: PermissionConfig {
                 prompts: prompts.iter().map(|s| s.to_string()).collect(),
